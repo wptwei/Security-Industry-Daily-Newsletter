@@ -11,6 +11,7 @@ import requests
 
 from app.collectors.base import BaseCollector
 from app.models.event import SecurityEvent
+from app.utils.http import get_with_retry
 from app.utils.logging import get_logger
 
 logger = get_logger("rss")
@@ -49,8 +50,7 @@ class RSSCollector(BaseCollector):
             return []
         headers = {"User-Agent": self.user_agent} if self.user_agent else {}
         try:
-            resp = requests.get(self.feed_url, timeout=self.timeout, headers=headers)
-            resp.raise_for_status()
+            resp = get_with_retry(self.feed_url, timeout=self.timeout, headers=headers)
             if any(urlparse(item.url).scheme.lower() != "https" for item in (*resp.history, resp)):
                 logger.warning("RSS 跳过经非 HTTPS 重定向的信源：%s", self.name)
                 return []

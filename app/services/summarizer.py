@@ -113,6 +113,22 @@ class Summarizer:
                 if not e.summary or e.summary == e.title:
                     e.summary = self._template_summary(e)
             return events
+        def _parse_batch(user_text: str, size: int):
+            """调用 LLM 并解析编号；返回 (mapping, shift, call_ok)。
+
+            call_ok=False 表示 LLM 调用本身失败（返回 None/空）。此时重试无意义，
+            直接回退模板；只有「调用成功但编号错乱」才值得重试一次。
+            """
+            out = self._chat(SUMMARY_SYSTEM, user_text)
+            if not out:
+                return {}, None, False
+            mapping = self._parse_numbered(out)
+            if set(mapping) == {str(i) for i in range(size)}:
+                return mapping, 0, True
+            if set(mapping) == {str(i + 1) for i in range(size)}:
+                return mapping, 1, True
+            return mapping, None, True
+
         for start in range(0, len(events), 5):
             batch = events[start:start + 5]
             lines = []
@@ -122,16 +138,18 @@ class Summarizer:
                 kind = "仅标题" if body == e.title.strip() else "有正文"
                 title_only.append(kind == "仅标题")
                 lines.append(f"{i}. [{e.severity_label}][{kind}] {e.title} | {body[:2000]}")
-            out = self._chat(SUMMARY_SYSTEM, "\n".join(lines))
-            mapping = self._parse_numbered(out or "")
-            expected_zero = {str(i) for i in range(len(batch))}
-            expected_one = {str(i + 1) for i in range(len(batch))}
-            if set(mapping) == expected_zero:
-                shift = 0
-            elif set(mapping) == expected_one:
-                shift = 1
-            else:
-                logger.warning("LLM 摘要编号缺失或错乱，%d 条回退模板", len(batch))
+            user_text = "\n".join(lines)
+            mapping, shift, call_ok = _parse_batch(user_text, len(batch))
+            if shift is None and call_ok:
+                # 调用成功但编号对不上：重试一次并强调纯格式输出，减少偶发格式漂移。
+                logger.warning("LLM 摘要编号不匹配，重试一次")
+                retry_text = (
+                    f"{user_text}\n\n请严格按「编号. 标题｜摘要」逐行输出："
+                    "编号从 0 开始、每行一条、不要空行、不要 markdown、不要任何额外说明。"
+                )
+                mapping, shift, _ = _parse_batch(retry_text, len(batch))
+            if shift is None:
+                logger.warning("LLM 摘要编号仍缺失或错乱，%d 条回退模板", len(batch))
                 for e in batch:
                     e.summary = self._template_summary(e)
                 continue
@@ -234,11 +252,22 @@ class Summarizer:
 
     @staticmethod
     def _parse_numbered(out: str) -> dict:
+        """解析形如 `编号. 标题｜摘要` 的行。
+
+        容忍模型常见的格式漂移：markdown 加粗/列表符/标题符、行首空白、重复编号
+        （保留首次出现）。避免偶尔多一个 `**` 就整批回退成模板。
+        """
         mapping: dict = {}
-        for line in out.splitlines():
-            m = re.match(r"^\s*(\d+)\s*[.、)]\s*(.+)$", line.strip())
-            if m:
-                if m.group(1) in mapping:
-                    return {}
-                mapping[m.group(1)] = m.group(2).strip()
+        for raw in out.splitlines():
+            line = raw.strip()
+            # 去掉行首 markdown 前缀（#、>、*、- 等）与包裹的星号/反引号
+            line = re.sub(r"^[#>*\-\s]+", "", line).strip("*` ")
+            m = re.match(r"^(\d+)\s*[.、)]\s*(.+)$", line)
+            if not m:
+                continue
+            idx = m.group(1)
+            body = m.group(2).strip().strip("*` ").strip()
+            if not body or idx in mapping:
+                continue
+            mapping[idx] = body
         return mapping

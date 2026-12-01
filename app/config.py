@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Tuple
 
@@ -14,6 +15,9 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
+
+# 日报日期/时间窗统一按北京时间（UTC+8）判断，与机器时区无关
+BEIJING_TZ = timezone(timedelta(hours=8))
 
 # 默认 RSS 信源：`URL|领域`，可自行增删
 DEFAULT_RSS_FEEDS = (
@@ -185,10 +189,16 @@ class Config:
         # 单来源配额：同一 source 名最多入选 N 条，避免 Google 新闻等聚合源霸屏。
         # 0 = 不限制。默认 6 以保留多源多样性。
         self.max_per_source = _get_int("MAX_PER_SOURCE", 6)
-        # 时间窗：只保留最近 N 小时内的新闻。默认 72h 以覆盖周末——
-        # 工作日 08:30 运行时，24h 窗口会漏掉上周五发布的行业新闻。
+        # 时间窗：按运行日动态选择。
+        # - 周一：需覆盖整个周末（上周五至周一），用较长的 MONDAY_WINDOW_HOURS（默认 72h）；
+        # - 周二至周五：只覆盖上一个工作日，用 TIME_WINDOW_HOURS（默认 24h）；
+        # - 周六/周日：若运行，同样按长窗口处理，避免隔天缺勤漏新闻。
         # 跨天去重仍按 DEDUP_DAYS 生效，不会重复上报。
-        self.time_window_hours = _get_int("TIME_WINDOW_HOURS", 72)
+        _run_weekday = datetime.now(BEIJING_TZ).weekday()  # 周一=0 … 周日=6
+        if _run_weekday in (0, 5, 6):
+            self.time_window_hours = _get_int("MONDAY_WINDOW_HOURS", 72)
+        else:
+            self.time_window_hours = _get_int("TIME_WINDOW_HOURS", 24)
 
         # 采集过滤关键词（正向保留物理安防 / 负向排除网络安全噪音）
         self.filter_positive = _get_list(
@@ -229,6 +239,23 @@ class Config:
         if self.proxy_http:
             os.environ["HTTP_PROXY"] = self.proxy_http
             os.environ["http_proxy"] = self.proxy_http
+        # LLM 服务（通常是国内可直连的 API，如 DeepSeek）不走代理：
+        # 采集器访问境外源仍走代理，但避免代理抖动拖垮摘要调用。
+        if self.proxy_http or self.proxy_https:
+            from urllib.parse import urlsplit
+
+            bypass = {"localhost", "127.0.0.1", "::1"}
+            try:
+                host = urlsplit(self.llm_api_base).hostname
+                if host:
+                    bypass.add(host)
+            except Exception:
+                pass
+            merged = ",".join(
+                filter(None, [os.environ.get("NO_PROXY", "")] + sorted(bypass))
+            )
+            os.environ["NO_PROXY"] = merged
+            os.environ["no_proxy"] = merged
 
         # ---- 输出与调度 ----
         self.output_dir = Path(_get_str("OUTPUT_DIR", str(BASE_DIR / "output")))

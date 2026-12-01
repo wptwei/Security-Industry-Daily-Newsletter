@@ -17,6 +17,7 @@ import requests
 
 from app.collectors.base import BaseCollector
 from app.models.event import SecurityEvent
+from app.utils.http import get_with_retry
 from app.utils.logging import get_logger
 
 logger = get_logger("html")
@@ -151,8 +152,7 @@ def _fetch(url: str, timeout: int) -> Optional[str]:
         logger.warning("HTML 跳过非 HTTPS 地址")
         return None
     try:
-        resp = requests.get(url, timeout=timeout, headers={"User-Agent": _DEFAULT_UA})
-        resp.raise_for_status()
+        resp = get_with_retry(url, timeout=timeout, headers={"User-Agent": _DEFAULT_UA})
         if any(urlparse(item.url).scheme.lower() != "https" for item in (*resp.history, resp)):
             logger.warning("HTML 跳过经非 HTTPS 重定向的地址")
             return None
