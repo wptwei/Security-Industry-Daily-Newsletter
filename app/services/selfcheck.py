@@ -75,10 +75,16 @@ def _send_serverchan(key: str, title: str, desp: str, timeout: int = 15) -> bool
         return False
 
 
+def _cfg_str(config, name: str) -> str:
+    """安全读取字符串配置：非字符串（如测试中的 Mock）一律视为空。"""
+    value = getattr(config, name, "")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def check_llm_balance(config, threshold: float = BALANCE_WARN_THRESHOLD):
     """查询 DeepSeek CNY 余额；非 DeepSeek 端点或查询失败返回 None。"""
-    key = getattr(config, "llm_api_key", "") or ""
-    base = getattr(config, "llm_api_base", "") or ""
+    key = _cfg_str(config, "llm_api_key")
+    base = _cfg_str(config, "llm_api_base")
     if not key or "api.deepseek.com" not in base:
         return None
     try:
@@ -129,7 +135,7 @@ def run(events, min_items: int, config, date_str: str) -> List[str]:
         + f"- 生成条数：{len(events)}\n"
         + f"- 目标条数：≥ {min_items}\n"
     )
-    key = getattr(config, "serverchan_key", "") or ""
+    key = _cfg_str(config, "serverchan_key")
     if key:
         if _send_serverchan(key, title, desp):
             logger.info("自检告警已通过 Server酱推送到微信")

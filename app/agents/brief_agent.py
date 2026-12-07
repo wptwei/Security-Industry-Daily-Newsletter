@@ -109,7 +109,6 @@ class BriefAgent:
 
     def run_daily(self) -> List[SecurityEvent]:
         events = self.fetch_events()
-        raw_events = list(events)  # 原始采集池，仅作最终保底
         events = self._filter_recent(events)
         events = self.dedup.filter(events)
         for e in events:
@@ -134,12 +133,10 @@ class BriefAgent:
 
         events = self._select_top(events)
 
-        # 保底：确保每日至少 min_items 条。先从「时间窗口+去重」候选池补，
-        # 仍不足再从原始采集池补。补录放在摘要之前，保证补进来的条目也生成中文摘要。
+        # 保底：确保每日至少 min_items 条。只用「72 小时窗口 + 去重」候选池补录，
+        # 不再从过期新闻里凑数；补录同样要通过行业相关性判定。
         classified_uids = {e.uid for e in eligible_events}
         events = self._fill_to_minimum(events, eligible_events, classified_uids)
-        if len(events) < self.min_items:
-            events = self._fill_to_minimum(events, raw_events, classified_uids)
 
         if not events:
             logger.warning("本次未采集到任何情报，跳过报告与推送")
@@ -347,8 +344,8 @@ class BriefAgent:
     ) -> List[SecurityEvent]:
         """从候选池补录，直到达到 min_items 条。
 
-        跳过已入选（uid 重复）和政治敏感条目；对 pool 中尚未分类的事件（如原始池
-        里被时间窗口剔除的）就地补齐分类字段，保证渲染时字段完整。
+        跳过已入选（uid 重复）、政治敏感、以及不属于安防行业日报范围的条目
+        （原始池未经过滤，必须先补分类再判定，避免把跑题内容补进来）。
         """
         if len(selected) >= self.min_items:
             return selected
@@ -359,11 +356,14 @@ class BriefAgent:
                 break
             if e.uid in chosen:
                 continue
-            if self.sensitive_filter.is_sensitive(e):
-                continue
             if e.uid not in prepared_uids:
                 self._prepare_event(e)
                 prepared_uids.add(e.uid)
+            # 补录同样必须通过「是否属于安防行业日报」的判定
+            if not self.classifier.is_physical_security(e):
+                continue
+            if self.sensitive_filter.is_sensitive(e):
+                continue
             selected.append(e)
             chosen.add(e.uid)
             added += 1

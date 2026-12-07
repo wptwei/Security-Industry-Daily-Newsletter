@@ -94,6 +94,23 @@ INDUSTRY_SOURCES = (
 )
 
 
+def _kw_hit(keyword: str, text: str) -> bool:
+    """关键词命中判定。
+
+    英文一律按词边界匹配，避免 "gate" 命中 delegates、investigate，
+    "barrier" 命中 trade barrier，"war" 命中 warning 之类的误判。
+    中文按子串匹配。
+    """
+    kw = keyword.strip()
+    if not kw:
+        return False
+    if kw.isascii():
+        return bool(re.search(
+            rf"(?<![a-z0-9]){re.escape(kw)}(?:s|es|ed|ing)?(?![a-z0-9])", text
+        ))
+    return kw in text
+
+
 class SectorClassifier:
     """识别事件的行业子类。"""
 
@@ -122,17 +139,14 @@ class SectorClassifier:
         if not from_industry_source and event.category in (
             "terror", "disaster", "personnel",
         ):
-            if any(kw in text for kw in EMERGENCY_KEYWORDS):
+            if any(_kw_hit(kw, text) for kw in EMERGENCY_KEYWORDS):
                 return "emergency"
 
         scores = {}
         for sector, keywords in SECTOR_KEYWORDS:
             hit = 0
             for kw in keywords:
-                if kw.endswith(" ") or kw.endswith("ai"):  # 短词/带空格词用词边界
-                    if re.search(rf"(?<![a-z0-9]){re.escape(kw.strip())}(?![a-z0-9])", text):
-                        hit += 1
-                elif kw in text:
+                if _kw_hit(kw, text):
                     hit += 1
             if hit:
                 scores[sector] = hit

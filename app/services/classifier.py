@@ -82,6 +82,26 @@ _VIOLENCE_RE = re.compile(
 )
 
 
+# 自然灾害关键词：灾害通报/预警不进行业日报（行业媒体的灾害主题文章同样排除）
+DISASTER_TERMS_EN = (
+    "earthquake", "flood", "typhoon", "hurricane", "landslide", "tsunami",
+    "wildfire", "volcano", "drought", "cyclone",
+)
+DISASTER_TERMS_CN = (
+    "地震", "洪水", "台风", "飓风", "山体滑坡", "泥石流", "海啸", "野火",
+    "火山", "干旱", "自然灾害", "寒潮", "暴雨", "汛期", "凌汛", "火险等级",
+)
+_DISASTER_RE = re.compile(
+    r"(?<![a-z])(" + "|".join(re.escape(t) for t in DISASTER_TERMS_EN) + r")(?:s|es)?(?![a-z])"
+)
+
+
+def _has_disaster(text: str) -> bool:
+    if any(term in text for term in DISASTER_TERMS_CN):
+        return True
+    return bool(_DISASTER_RE.search(text))
+
+
 def _has_violence(text: str) -> bool:
     if any(term in text for term in VIOLENCE_TERMS_CN):
         return True
@@ -116,6 +136,25 @@ VERTICAL_PHYSICAL_OVERRIDE = (
 def _source_haystack(event: SecurityEvent) -> str:
     """源标识 + 原始媒体名（Google 新闻聚合时 origin 为真实媒体）。"""
     return f"{event.source} {event.origin}".lower()
+
+
+# 与安防行业无关的源（技术博客等）
+OFFTOPIC_SOURCES = ("csdn",)
+
+# 与安防行业无关的标题主题（AI 开发工具、宏观经济指标等）
+# 中文「门禁」也指 CI/CD 的发布门禁，需按上下文排除
+OFFTOPIC_TITLE_TERMS = (
+    "claude", "openai", "chatgpt", "llm应用", "大模型应用", "发布门禁", "评估门禁",
+    "门禁框架", "ci/cd", "kubernetes", "国家风险指数", "全球风险指数",
+)
+
+
+def _is_offtopic(event: SecurityEvent) -> bool:
+    haystack = _source_haystack(event)
+    if any(source in haystack for source in OFFTOPIC_SOURCES):
+        return True
+    title = (event.original_title or "").lower()
+    return any(term in title for term in OFFTOPIC_TITLE_TERMS)
 
 
 def _vertical_physical_title(event: SecurityEvent) -> bool:
@@ -223,9 +262,14 @@ class Classifier:
         4. 负向优先：命中网络安全关键词即排除。
         5. 内容必须命中物理安防相关性关键词，过滤娱乐/体育/社会杂闻。
         """
+        if _is_offtopic(event):
+            return False
+        title_text = (event.original_title or "").lower()
+        if _has_disaster(title_text):
+            return False
         if any(host in _source_haystack(event) for host in INDUSTRY_SOURCES):
             # 行业媒体只看标题是否属于暴力事件，正文偶发提及不影响
-            if _has_violence(event.original_title.lower()):
+            if _has_violence(title_text):
                 return False
             return _vertical_physical_title(event)
         if event.category not in PHYSICAL_SECURITY_CATEGORIES:
