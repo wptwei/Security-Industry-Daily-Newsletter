@@ -24,7 +24,7 @@ def test_misaligned_llm_numbers_never_reassign_summaries():
     reply = "0. A｜first\n2. B｜second\n3. C｜third"
     _summarizer_with_reply(reply).summarize_events(events)
     assert [e.title for e in events] == ["Story 0", "Story 1", "Story 2"]
-    assert all("详情待核实" in e.summary for e in events)
+    assert all(e.summary and "待核实" not in e.summary for e in events)
 
 
 def test_title_only_summary_does_not_use_unsupported_llm_details():
@@ -33,8 +33,20 @@ def test_title_only_summary_does_not_use_unsupported_llm_details():
     _summarizer_with_reply(reply).summarize_events([event])
     assert event.title == "发布新安防摄像头"
     assert "重大收入增长" not in event.summary
-    assert "详情待核实" in event.summary
+    assert "待核实" not in event.summary
+    assert event.summary.startswith("发布新安防摄像头")
     assert event.original_title == "New security camera announced"
+
+
+def test_disclaimers_are_stripped_from_summaries():
+    """摘要里不得出现「原文未提供…」「详情待核实」等说明性语句。"""
+    from app.services.summarizer import _strip_disclaimers
+
+    text = "大华发布VTM22A支架，适配VTO1000J门口机。原文未提供具体规格与价格，详情待核实。"
+    cleaned = _strip_disclaimers(text)
+    assert "未提供" not in cleaned
+    assert "待核实" not in cleaned
+    assert "VTM22A" in cleaned
 
 
 def test_duplicate_sources_keep_more_complete_article(tmp_path):
