@@ -155,6 +155,12 @@ class BriefAgent:
             logger.warning("生成后无可上报事件，跳过报告与推送")
             selfcheck.run([], self.min_items, self.pusher.config, self.report._date_str())
             return []
+
+        # 去掉「摘要只剩标题一句话」的条目（信息量不足），但不因此低于保底条数
+        substantial = [e for e in events if not self._is_one_liner(e)]
+        if len(substantial) >= self.min_items and len(substantial) < len(events):
+            logger.info("内容过薄：剔除 %d 条仅一句话的条目", len(events) - len(substantial))
+            events = substantial
         assess = self.summarizer.assess(events)
         if self.sensitive_filter.is_sensitive(SecurityEvent(title=assess, source="assessment")):
             logger.warning("生成后态势研判未通过内容过滤，使用规则模板")
@@ -329,6 +335,13 @@ class BriefAgent:
         if fetched:
             logger.info("正文补齐：%d 条仅有标题的情报已抓到原文", fetched)
 
+    @staticmethod
+    def _is_one_liner(e: SecurityEvent) -> bool:
+        """摘要是否只是把标题重述一句、没有实质内容。"""
+        summary = (e.summary or "").strip().rstrip("。").strip()
+        title = (e.title or "").strip()
+        return bool(title) and len(summary) <= len(title) + 4
+
     def _prepare_event(self, e: SecurityEvent) -> None:
         """为原始池中未经分类的事件补齐分类/严重度/标签/子类字段。"""
         e.category = self.classifier.classify(e)
@@ -399,21 +412,26 @@ class BriefAgent:
         source_count: dict = {}  # pyright: ignore[reportMissingTypeArgument]
         max_per_source = getattr(self, "max_per_source", 0) or 0
 
+        def _source_key(e: SecurityEvent) -> str:
+            """按「真实媒体」限流：聚合源用 origin，避免整个 Google 通道共用配额。"""
+            return ((e.origin or e.source) or "").lower()
+
         def _allow(e: SecurityEvent) -> bool:
             topic = self._similarity_key(e) if e.sector == "emergency" else e.uid
             if topic_count.get(topic, 0) >= 2:
                 return False
-            source_cap = min(max_per_source, 2) if max_per_source and "news.google.com" in e.source else max_per_source
-            if "news.google.com" in e.source and not source_cap:
-                source_cap = 2
-            if source_cap and source_count.get(e.source, 0) >= source_cap:
+            cap = max_per_source
+            # 只有「未知媒体」的聚合条目才限制为 2 条；已知媒体的按其自身配额
+            if not e.origin and "news.google.com" in e.source:
+                cap = min(cap or 2, 2)
+            if cap and source_count.get(_source_key(e), 0) >= cap:
                 return False
             return True
 
         def _commit(e: SecurityEvent) -> None:
             topic = self._similarity_key(e) if e.sector == "emergency" else e.uid
             topic_count[topic] = topic_count.get(topic, 0) + 1
-            source_count[e.source] = source_count.get(e.source, 0) + 1
+            source_count[_source_key(e)] = source_count.get(_source_key(e), 0) + 1
 
         for pool, limit in ((industry, max(0, self.top_n - self.emergency_quota)),
                             (emergency, max(0, self.emergency_quota))):
