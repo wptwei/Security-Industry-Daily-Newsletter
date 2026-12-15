@@ -334,3 +334,73 @@ def test_vertical_sector_uses_explicit_headline_subject():
                     raw="The announcement also covers AI integration and cloud platforms.")
     assert sector.classify(summit) == "summit"
     assert sector.classify(screening) == "hardware"
+
+
+def test_industry_focus_rejects_incidental_mentions_even_from_vertical_feeds():
+    classifier = Classifier(extra_positive=("surveillance", "critical infrastructure", "门禁"))
+    for title in (
+        "Surveillance video shows confrontation in New York",
+        "Family watches burglary unfold on security cameras",
+        "Tourist smashes camera at detention centre",
+        "AI Agent Identity: From Access Control to Governing Actions",
+        "Network access control market forecast",
+        "World Police Summit draws more than 60,000 participants",
+        "City issues critical infrastructure investment report",
+        "2026年苏州车牌识别门禁系统厂家采购参考",
+        "王力安防新增4件投诉公示",
+        "农村公路安防工程招标",
+        "恒辉安防投资设立合资公司",
+        "合肥发布雨雪冰冻天气安全提醒",
+        "食品安全大会发布报告，筑牢食安防线",
+        "CI/CD 质量门禁升级方案",
+        "安防概念热股涨停",
+    ):
+        for source in ("rss:news.google.com", "rss:securityjournaluk.com"):
+            event = _ev(title, source=source, category="personnel")
+            event.category = classifier.classify(event)
+            assert not classifier.is_physical_security(event), title
+
+
+def test_industry_focus_keeps_products_projects_standards_and_business():
+    classifier = Classifier()
+    for title in (
+        "Video Management Servers and VCA Technology partner for AI analytics",
+        "Hanwha Vision launches next-generation video surveillance solution",
+        "Hikvision launches a new camera",
+        "New regulation mandates access control upgrades for hospitals",
+        "Genetec survey finds untapped potential in security systems",
+        "Dahua acquires a European distributor",
+        "海康威视发布门禁系统",
+        "园区周界入侵探测系统中标",
+        "海康威视终止分拆机器人子公司上市",
+        "智慧安防與無人機廠商營收成長",
+        "深圳安博会开幕",
+    ):
+        event = _ev(title)
+        event.category = classifier.classify(event)
+        assert classifier.is_physical_security(event), title
+
+
+def test_only_vertical_leads_can_supply_missing_project_evidence():
+    classifier = Classifier()
+    title = "Whitbread moves 850 hotels off PSTN"
+    body = "The rollout covers alarm signalling and CCTV monitoring in hotels."
+    event = _ev(title, category="personnel", raw=title + ". " + body)
+    assert not classifier.is_physical_security(event)
+    event.origin = "Security Info Watch"
+    assert classifier.is_physical_security(event)
+    event.raw = title + ". " + ("background " * 90) + body
+    assert not classifier.is_physical_security(event)
+    event.origin = "Security Sales & Integration"
+    event.original_title = "Security cameras at home"
+    event.raw = f"{event.original_title}. {event.original_title} {event.origin}"
+    assert not classifier.is_physical_security(event)
+
+
+def test_custom_industry_terms_still_require_news_and_respect_exclusions():
+    classifier = Classifier(extra_positive=("防尾随通道",), extra_negative=("模拟采购",))
+    assert classifier.is_physical_security(_ev("防尾随通道项目中标", category="personnel"))
+    assert not classifier.is_physical_security(_ev("防尾随通道随手拍", category="personnel"))
+    assert not classifier.is_physical_security(
+        _ev("防尾随通道模拟采购", source="html:afzhan", category="personnel")
+    )

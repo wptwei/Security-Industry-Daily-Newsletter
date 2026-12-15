@@ -5,7 +5,7 @@ import re
 from typing import Dict
 
 from app.models.event import CATEGORIES, SecurityEvent
-from app.services.sector import INDUSTRY_SOURCES
+from app.services.sector import is_industry_source
 
 # 每个领域一组关键词（英文 + 中文，均转小写匹配）
 CATEGORY_KEYWORDS: Dict[str, tuple] = {
@@ -107,137 +107,168 @@ def _has_violence(text: str) -> bool:
         return True
     return bool(_VIOLENCE_RE.search(text))
 
-# 垂直媒体文章常在正文顺带讨论网络、法规和商业背景。
-# 选题以标题为准，避免正文中的旁支词语覆盖物理安防主主题。
-VERTICAL_TITLE_TERMS = (
-    "physical security", "security system", "security infrastructure", "surveillance",
-    "camera", "cctv", "video", "access control", "critical communication", "install",
-    "alarm", "screening", "monitoring", "patrol", "police", "fire detection",
-    "guard", "perimeter", "door", "biometric", "identity", "summit", "award",
-    "intrusion", "theft", "tma honors", "安防", "安保", "监控", "门禁", "安检", "报警",
-    "周界", "无人机", "警务", "摄像", "生物识别", "消防", "奖项",
+
+# 规则只读取采集时的标题和导语，不让生成后的摘要反过来证明相关性。
+def _terms(*terms: str) -> re.Pattern:
+    """英文短语按词界匹配，兼容复数、常见动词变化与连字符。"""
+    patterns = []
+    for term in terms:
+        term = term.strip()
+        if not term:
+            continue
+        pattern = re.escape(term).replace(r"\ ", r"[\s-]+")
+        if term.isascii():
+            pattern = rf"(?<![a-z0-9]){pattern}(?:s|es|ed|ing)?(?![a-z0-9])"
+        patterns.append(pattern)
+    return re.compile("|".join(patterns) or r"(?!)", re.I)
+
+
+# 单独出现的 camera、video、monitoring、报警、监控等不能说明报道主体。
+_SUBJECT = _terms(
+    "physical security", "electronic security", "security system", "security integrator",
+    "video surveillance", "video management", "video analytics", "video security", "ai surveillance",
+    "security camera", "surveillance camera", "surveillance system", "ip camera", "body camera", "body worn camera",
+    "cctv", "vms", "nvr", "anpr", "license plate recognition", "facial recognition",
+    "access control", "door controller", "door station", "intercom", "smart lock", "biometric access",
+    "door lock", "magnetic lock", "turnstile", "visitor management", "mobile credential",
+    "alarm system", "alarm monitoring", "intrusion detection", "fire detection", "fire alarm",
+    "perimeter security", "perimeter protection", "hostile vehicle mitigation",
+    "security screening", "security robot", "security drone", "security guard", "loss prevention",
+    "patrol robot", "patrol drone", "alarm signalling", "retail crime intelligence platform",
+    "安防", "安保服务", "实体防护", "物防技防", "视频监控", "监控摄像", "视频分析",
+    "视频管理系统", "人脸识别", "车牌识别", "门禁", "智能锁", "智能门锁", "楼宇对讲",
+    "访客管理", "周界", "入侵探测", "入侵检测", "报警系统", "防盗报警", "消防报警",
+    "安检设备", "巡逻机器人", "安保机器人", "巡逻无人机", "監視器", "監控系統", "門禁", "電子鎖",
+    "人臉辨識", "人臉識別", "視頻監控", "報警系統", "câmeras de monitoramento", "cftv",
 )
-VERTICAL_OFFTOPIC_TERMS = (
-    "cyber", "ransomware", "malware", "api key", "multi-factor authentication",
-    "scam", "online storefront", "data centre", "data center", "网络安全", "勒索软件",
-    "数据泄露", "黑客", "网络攻击", "诈骗", "数据中心",
+# 企业名只搭配明确的经营动作使用，避免把股价、持仓和同名企业当作行业新闻。
+_VENDOR = _terms(
+    "hikvision", "dahua", "uniview", "axis communications", "hanwha vision",
+    "genetec", "milestone systems", "avigilon", "assa abloy", "dormakaba",
+    "allegion", "motorola solutions", "海康威视", "大华股份", "宇视科技", "天地伟业",
+    "熵基科技", "捷顺科技", "海康威視", "大華股份",
 )
-VERTICAL_HARD_CYBER_TERMS = (
-    "vulnerability", "exploit", "ransomware", "malware", "breach", "phishing",
-    "cve-", "hackers", "api key", "漏洞", "恶意软件", "勒索软件", "数据泄露", "网络攻击",
+_BUSINESS = _terms(
+    "acquire", "acquired", "acquisition", "merger", "funding", "investment", "refinancing",
+    "revenue", "earnings", "partnership", "distribution agreement", "joint venture",
+    "收购", "并购", "融资", "分拆", "财报", "业绩", "营收", "合资", "战略合作", "營收", "併購",
 )
-VERTICAL_PHYSICAL_OVERRIDE = (
-    "police summit", "video security", "physical security", "access control",
-    "surveillance", "camera", "screening", "alarm", "perimeter",
-    "警务峰会", "视频安防", "物理安防", "门禁", "监控", "安检", "报警", "周界",
+_VENDOR_PRODUCT = _terms("camera", "recorder", "doorbell", "摄像机", "摄像头", "录像机", "可视门铃")
+_ACTION = _terms(
+    "launch", "release", "released", "unveil", "introduce", "introduced", "debut",
+    "deploy", "deployment", "install", "installation", "upgrade", "upgraded", "rollout",
+    "roll out", "rolled out", "expand", "expansion", "contract", "tender", "procurement",
+    "integrate", "integrated", "integration", "unifies", "partner", "collaboration", "selected",
+    "standard", "regulation", "policy", "mandate", "certification", "ban",
+    "market", "forecast", "prediction", "survey", "report", "adoption", "spending",
+    "发布", "推出", "首发", "新品", "亮相", "落地", "部署", "安装", "升级", "扩容", "改造",
+    "采购", "中标", "招标", "签约", "投用", "上线", "集成", "接入", "合作", "携手", "方案",
+    "标准", "政策", "新规", "认证", "市场", "调研", "报告", "趋势", "复盘", "增长",
+    "發表", "升級", "採購", "標準", "認證", "市場", "趨勢", "成長",
+    "conectada", "lança", "implantação", "instalação",
 )
-
-
-def _source_haystack(event: SecurityEvent) -> str:
-    """源标识 + 原始媒体名（Google 新闻聚合时 origin 为真实媒体）。"""
-    return f"{event.source} {event.origin}".lower()
-
-
-# 与安防行业无关的源（技术博客等）
-OFFTOPIC_SOURCES = ("csdn",)
-
-# 与安防行业无关的标题主题（AI 开发工具、宏观经济指标等）
-# 中文「门禁」也指 CI/CD 的发布门禁，需按上下文排除
-OFFTOPIC_TITLE_TERMS = (
-    "claude", "openai", "chatgpt", "llm应用", "大模型应用", "发布门禁", "评估门禁",
-    "门禁框架", "ci/cd", "kubernetes", "国家风险指数", "全球风险指数",
+_EXPO = _terms(
+    "isc west", "isc east", "gsx", "ifsec", "intersec", "cpse", "security expo",
+    "安博会", "安防展", "安防峰会", "安防大会", "安防展覽",
 )
-
-
-def _is_offtopic(event: SecurityEvent) -> bool:
-    haystack = _source_haystack(event)
-    if any(source in haystack for source in OFFTOPIC_SOURCES):
-        return True
-    title = (event.original_title or "").lower()
-    return any(term in title for term in OFFTOPIC_TITLE_TERMS)
-
-
-def _vertical_physical_title(event: SecurityEvent) -> bool:
-    if not any(host in _source_haystack(event) for host in INDUSTRY_SOURCES):
-        return False
-    title = event.original_title.lower()
-    if any(term in title for term in VERTICAL_HARD_CYBER_TERMS):
-        return False
-    if not any(term in title for term in VERTICAL_TITLE_TERMS):
-        return False
-    return (not any(term in title for term in VERTICAL_OFFTOPIC_TERMS)
-            or any(term in title for term in VERTICAL_PHYSICAL_OVERRIDE))
-
-# 物理安防相关性关键词：事件必须命中这些词才视为物理安防相关，
-# 用于过滤通用新闻源（BBC/Guardian/Al Jazeera 等）里的娱乐/体育/社会杂闻。
-PHYSICAL_KEYWORDS = (
-    # 灾害
-    "earthquake", "flood", "typhoon", "hurricane", "landslide", "tsunami",
-    "wildfire", "volcano", "drought", "cyclone", "storm", "地震", "洪水",
-    "台风", "飓风", "山体滑坡", "海啸", "野火", "火山", "干旱", "暴雨", "泥石流",
-    # 恐袭/冲突/骚乱
-    "terror", "bombing", "extremist", "militant", "war", "conflict",
-    "missile", "military", "invasion", "airstrike", "artillery", "ceasefire",
-    "protest", "riot", "coup", "unrest", "demonstration", "strike", "curfew",
-    "clash", "killed", "deadly", "casualty", "attack", "assault", "siege",
-    "gunfire", "shelling", "bombard",
-    "恐袭", "恐怖袭击", "爆炸", "战争", "冲突", "导弹", "军事", "入侵",
-    "空袭", "炮击", "抗议", "骚乱", "政变", "罢工", "暴乱", "宵禁", "戒严",
-    "袭击", "交火", "伤亡", "遇难", "枪击",
-    # 人身/资产安全
-    "kidnap", "abduction", "hostage", "robbery", "assault", "evacuation",
-    "travel advisory", "consular", "expatriate", "security alert",
-    "绑架", "劫持", "人质", "抢劫", "撤离", "领事提醒", "安全提醒",
-    # 安防行业/产品/企业
-    "surveillance", "camera", "cctv", "access control", "door lock",
-    "alarm system", "perimeter security", "security system", "video analytics",
-    "biometric", "facial recognition", "intrusion detection", "body camera",
-    "security guard", "security firm", "security company", "security industry",
-    "physical security", "perimeter", "critical infrastructure",
-    "视频监控", "监控", "摄像头", "门禁", "报警", "安防", "人脸识别",
-    "生物识别", "周界", "入侵检测", "入侵探测", "实体防护", "物防技防",
-    "保安", "防盗", "关键基础设施",
+_ANALYSIS = _terms(
+    "trend", "planning", "strategy", "readiness", "blueprint", "outlook", "case study",
+    "summit", "conference", "exhibition", "展会", "峰会", "研讨会", "研討會", "案例", "展望",
 )
-
-# 负向关键词：命中即视为纯网络安全噪音，即使领域误判为物理安防也排除
-NEGATIVE_KEYWORDS = (
+# 泛词须有明确的行业上下文，尤其不能让默认 FILTER_POSITIVE 中的泛词单独放行。
+_BROAD = {"surveillance", "perimeter", "critical infrastructure", "camera", "video", "监控", "报警"}
+_VERTICAL_SUBJECT = _terms("screening", "surveillance", "biometric", "intrusion", "安检", "生物识别")
+_DIGITAL = _terms(
+    "claude", "openai", "chatgpt", "llm应用", "评估门禁", "质量门禁", "门禁框架", "代码发布",
+    "上线门禁", "软件发布", "发布流水线", "发布门禁策略", "发布门禁检查", "发布门禁机制",
+    "ci/cd", "kubernetes", "国家风险指数", "全球风险指数", "network security",
+    "ai agent", "agent identity", "runtime access control", "role based access control",
+    "network access control", "database access", "access control list", "cloud access control",
+    "api key", "phishing", "data breach", "cyber", "cybersecurity", "网络安全", "数据泄露",
+)
+_OFFTOPIC = _terms(
+    "資安防", "食安防", "道路安防", "公路安防", "安防手套", "劳保用品", "安防概念",
+    "恒辉安防", "恒輝安防", "安防用品产业带", "安防用品產業帶", "hidden camera",
+    "股市必读", "主力资金", "股东人数", "股東總人數", "涨停", "重仓股", "担保", "投诉公示",
+    "采购参考", "厂家推荐", "选购", "值得买", "怎么选", "避坑", "测评", "超话",
+    "discount", "sale price", "black friday", "coupon", "buying guide", "review",
+    "降价", "折扣", "优惠", "促销", "大减价", "监控拍到", "摄像头拍到", "监控曝光",
+    "监控画面显示", "burglary", "charged with", "caught on camera", "captured on camera",
+    "caught on security camera", "captured by security camera", "seen on cctv", "camera caught",
+    "footage shows", "surveillance video shows", "camera captures", "camera catches",
+    "police report", "police seek", "police ask", "stolen", "security camera deal",
+)
+_NEGATIVE = (
     "cyber security", "cybersecurity", "vulnerability", "exploit", "malware",
     "ransomware", "cve", "zero-day", "phishing", "漏洞", "病毒", "渗透",
-    "网络攻击", "勒索软件", "黑客",
+    "网络攻击", "勒索软件", "黑客", "網路安全", "駭客", "網路攻擊", "勒索軟體",
+    "資料外洩", "網路釣魚", "惡意程式",
 )
 
-# 繁体中文（港台）关键词补充：gl=TW/HK 源返回繁体，简体关键词命中不了，
-# 这里补常用繁体变体，避免繁体物理安防新闻被误过滤 / 繁体网络噪音漏过。
-TRADITIONAL_POSITIVE = (
-    # 災害
-    "颱風", "颶風", "海嘯", "山崩", "土石流", "乾旱", "豪雨", "山體滑坡",
-    # 恐襲/衝突/騷亂
-    "恐襲", "恐怖襲擊", "戰爭", "衝突", "導彈", "軍事", "空襲", "炮擊",
-    "抗議", "騷亂", "政變", "罷工", "暴亂", "襲擊", "傷亡", "遇難", "槍擊",
-    # 人身/資產安全
-    "綁架", "人質", "搶劫", "撤離", "領事提醒",
-    # 安防行業/產品/企業
-    "監控", "攝影機", "攝像頭", "門禁", "報警", "視頻監控",
-    "人臉識別", "人臉辨識", "生物識別", "生物辨識", "入侵偵測", "入侵檢測",
-    "實體防護", "關鍵基礎設施", "保全", "防盜",
-)
 
-TRADITIONAL_NEGATIVE = (
-    "資安", "網路安全", "駭客", "網路攻擊", "勒索軟體", "資料外洩",
-    "網路釣魚", "惡意程式",
-)
+def is_editorial_noise(event: SecurityEvent) -> bool:
+    title = event.original_title
+    return ("csdn" in f"{event.source} {event.origin}".lower()
+            or bool(_DIGITAL.search(title) or _OFFTOPIC.search(title) or re.search(r"%\s*off\b", title, re.I)))
+
+
+def has_industry_action(text: str) -> bool:
+    return bool(_ACTION.search(text) or _BUSINESS.search(text))
+
+
+def industry_lead(event: SecurityEvent) -> str:
+    """聚合摘要常为「重复标题 + 媒体名」，媒体名不能充当正文证据。"""
+    if not is_industry_source(event):
+        return ""
+    body = event.raw.removeprefix(event.original_title).lstrip(". 。")
+    if event.origin:
+        body = body.removesuffix(event.origin).rstrip()
+    return body.removeprefix(event.original_title)[:650]
 
 
 class Classifier:
     def __init__(self, extra_positive: tuple = (), extra_negative: tuple = ()) -> None:
-        """可注入额外正/负向关键词（来自配置 FILTER_POSITIVE / FILTER_NEGATIVE）。"""
-        self.positive_keywords = PHYSICAL_KEYWORDS + TRADITIONAL_POSITIVE + tuple(extra_positive)
-        self.negative_keywords = NEGATIVE_KEYWORDS + TRADITIONAL_NEGATIVE + tuple(extra_negative)
+        self.extra_subject = _terms(*(kw for kw in extra_positive if kw.strip().lower() not in _BROAD))
+        self.negative_keywords = _NEGATIVE + tuple(kw.lower() for kw in extra_negative if kw)
+
+    def _industry_topic(self, event: SecurityEvent) -> bool:
+        title = event.original_title.lower()
+        if (is_editorial_noise(event) or _has_disaster(title) or _has_violence(title)
+                or any(kw in title for kw in self.negative_keywords)):
+            return False
+
+        vertical = is_industry_source(event)
+        if not vertical:
+            text = event.raw.lower()
+            if _has_violence(text) or any(kw in text for kw in self.negative_keywords):
+                return False
+
+        vendor = _VENDOR.search(title)
+        if _EXPO.search(title) or (vendor and _BUSINESS.search(title)):
+            return True
+        subject = _SUBJECT.search(title) or self.extra_subject.search(title)
+        if vendor:
+            subject = subject or _VENDOR_PRODUCT.search(title)
+        if subject and (has_industry_action(title) or _ANALYSIS.search(title)):
+            return True
+        if not vertical:
+            return False
+        if _VERTICAL_SUBJECT.search(title) and has_industry_action(title):
+            return True
+
+        # 垂直媒体的案例标题可能只写客户名。只看开头，避免文末厂商简介误命中。
+        lead = industry_lead(event).lower()
+        # 案例正文可描述被盗等业务背景，只有标题按社会新闻排除。
+        if not lead or _DIGITAL.search(lead) or any(kw in lead for kw in self.negative_keywords):
+            return False
+        return bool((subject or _SUBJECT.search(lead) or self.extra_subject.search(lead))
+                    and (has_industry_action(title) or has_industry_action(lead) or _ANALYSIS.search(lead)))
 
     def classify(self, event: SecurityEvent) -> str:
         if event.source in AUTHORITATIVE_SOURCES and event.category in CATEGORIES:
             return event.category
-        if _vertical_physical_title(event):
+        # 标题明确的项目、标准、并购等不因背景词或 RSS 默认分类而丢失。
+        if event.category in ("personnel", "geopolitical") and self._industry_topic(event):
             return "personnel"
         text = f"{event.title} {event.raw} {event.summary}".lower()
         scores: Dict[str, int] = {}
@@ -246,42 +277,9 @@ class Classifier:
             if hit:
                 scores[cat] = hit
         if not scores:
-            # 回退：RSS 采集器预设的领域，或默认地缘
             return event.category if event.category in CATEGORIES else "geopolitical"
         return max(scores.items(), key=lambda kv: (kv[1], -PRIORITY.index(kv[0])))[0]
 
     def is_physical_security(self, event: SecurityEvent) -> bool:
-        """判断事件是否属于安防行业日报收录范围。
-
-        规则：
-        1. 垂直行业媒体：以标题是否属于行业主题为准。
-        2. 其他来源：领域必须是 personnel（排除 cyber/compliance/health/
-           disaster/terror/geopolitical/unrest）。
-        3. 暴力事件（袭击/枪击/爆炸/绑架/伤亡等）一律排除——日报只做行业动态，
-           不做事件通报。
-        4. 负向优先：命中网络安全关键词即排除。
-        5. 内容必须命中物理安防相关性关键词，过滤娱乐/体育/社会杂闻。
-        """
-        if _is_offtopic(event):
-            return False
-        title_text = (event.original_title or "").lower()
-        if _has_disaster(title_text):
-            return False
-        if any(host in _source_haystack(event) for host in INDUSTRY_SOURCES):
-            # 行业媒体只看标题是否属于暴力事件，正文偶发提及不影响
-            if _has_violence(title_text):
-                return False
-            return _vertical_physical_title(event)
-        if event.category not in PHYSICAL_SECURITY_CATEGORIES:
-            return False
-        text = f"{event.title} {event.raw} {event.summary}".lower()
-        # 暴力事件不收录（即使被误分类为 personnel）
-        if _has_violence(text):
-            return False
-        # 权威信源（usgs/cisa/nvd/mfa）直接采信，不再做关键词过滤
-        if event.source in AUTHORITATIVE_SOURCES:
-            return True
-        # 负向优先：网络安全噪音直接排除
-        if any(kw in text for kw in self.negative_keywords):
-            return False
-        return any(kw in text for kw in self.positive_keywords)
+        """领域标签仅用于粗分，入选还需要可辨认的物理安防行业主题。"""
+        return event.category in PHYSICAL_SECURITY_CATEGORIES and self._industry_topic(event)

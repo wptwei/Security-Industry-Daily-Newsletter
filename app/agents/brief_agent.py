@@ -8,14 +8,14 @@ from typing import List
 
 from app.collectors.base import BaseCollector
 from app.models.event import SecurityEvent
-from app.services.classifier import Classifier
+from app.services.classifier import Classifier, has_industry_action, industry_lead, is_editorial_noise
 from app.services.dedup import DedupStore
 from app.services.pusher import Pusher
 from app.services.report import ReportService
 from app.services.severity import SeverityRater
 from app.services.summarizer import Summarizer
 from app.services.tagger import Tagger
-from app.services.sector import INDUSTRY_SOURCES, SectorClassifier
+from app.services.sector import SectorClassifier, is_industry_source
 from app.services.sensitive import SensitiveFilter
 from app.services import selfcheck
 from app.utils.article import fetch_article_text
@@ -59,7 +59,7 @@ class BriefAgent:
         self.emergency_quota = emergency_quota
         self.time_window_hours = time_window_hours
         self.max_per_source = max_per_source
-        # 保底条数夹在 [0, top_n]，确保最终条数始终落在 [min_items, top_n] 区间
+        # 条数目标用于自检和摘要筛选，不放宽行业相关性或来源配额。
         self.min_items = max(0, min(min_items, self.top_n))
 
     def fetch_events(self) -> List[SecurityEvent]:
@@ -116,7 +116,6 @@ class BriefAgent:
             e.severity = self.rater.rate(e)
             self.tagger.tag(e)
             e.sector = self.sector_classifier.classify(e)
-        eligible_events = list(events)  # 经时间窗口+去重、已分类的候选池
         # 聚焦物理安防：过滤掉纯网络/合规/公共卫生类
         before = len(events)
         events = [e for e in events if self.classifier.is_physical_security(e)]
@@ -132,11 +131,6 @@ class BriefAgent:
             logger.info("政治敏感过滤：剔除 %d 条涉及国内政治敏感话题的事件", sensitive_removed)
 
         events = self._select_top(events)
-
-        # 保底：确保每日至少 min_items 条。只用「72 小时窗口 + 去重」候选池补录，
-        # 不再从过期新闻里凑数；补录同样要通过行业相关性判定。
-        classified_uids = {e.uid for e in eligible_events}
-        events = self._fill_to_minimum(events, eligible_events, classified_uids)
 
         if not events:
             logger.warning("本次未采集到任何情报，跳过报告与推送")
@@ -224,41 +218,12 @@ class BriefAgent:
         return e.sector
 
     @staticmethod
-    def _editorial_score(e: SecurityEvent) -> int:
-        """优先保留垂直媒体和有可核实正文的行业报道。"""
-        title = e.original_title.lower()
-        source = e.source.lower()
-        origin = (e.origin or "").lower()
+    def _editorial_key(e: SecurityEvent) -> tuple:
+        """有具体行业动作的报道优先，同档再比较正文、来源与严重度。"""
+        concrete = has_industry_action(e.original_title) or has_industry_action(industry_lead(e))
         has_body = len((e.raw or "").strip()) - len(e.original_title) >= 400
-        vertical = any(host in f"{source} {origin}" for host in INDUSTRY_SOURCES)
-        score = (5 if vertical else 0) + (3 if has_body else -2)
-        # 聚合源本身降权，但若原始媒体已是行业媒体则不再降权
-        if "news.google.com" in source and not vertical:
-            score -= 3
-        if any(term in title for term in (
-            "launch", "deploy", "integrat", "install", "upgrade", "partnership",
-            "selected as", "screening", "improv",
-            "report", "survey", "guide", "standard", "investment", "acqui",
-            "发布", "部署", "集成", "安装", "升级", "合作", "报告", "调研", "指南", "标准", "投资",
-        )):
-            score += 2
-        return score
-
-    @staticmethod
-    def _is_editorial_noise(e: SecurityEvent) -> bool:
-        """排除摄像头偶然拍到的社会杂闻和促销稿。"""
-        title = e.original_title.lower()
-        if any(term in title for term in (
-            "discount", "deal", "sale price", "% off", "black friday",
-            "降价", "折扣", "优惠", "促销", "大减价",
-        )):
-            return True
-        return any(term in title for term in (
-            "caught on camera", "caught on security camera", "captured on camera",
-            "captured by security camera", "seen on cctv", "security camera catches",
-            "camera captures", "camera caught", "surveillance footage shows",
-            "摄像头拍到", "监控拍到", "监控曝光", "监控画面显示",
-        ))
+        return (not concrete, not has_body, not is_industry_source(e),
+                "news.google.com" in e.source.lower(), -e.severity, e.title)
 
     # 同一场会议/展会通常会被多家媒体分别报道，需合并为一条
     TOPIC_EVENT_TAGS = {
@@ -342,67 +307,16 @@ class BriefAgent:
         title = (e.title or "").strip()
         return bool(title) and len(summary) <= len(title) + 4
 
-    def _prepare_event(self, e: SecurityEvent) -> None:
-        """为原始池中未经分类的事件补齐分类/严重度/标签/子类字段。"""
-        e.category = self.classifier.classify(e)
-        e.severity = self.rater.rate(e)
-        self.tagger.tag(e)
-        e.sector = self.sector_classifier.classify(e)
-
-    def _fill_to_minimum(
-        self,
-        selected: List[SecurityEvent],
-        pool: List[SecurityEvent],
-        prepared_uids: set,
-    ) -> List[SecurityEvent]:
-        """从候选池补录，直到达到 min_items 条。
-
-        跳过已入选（uid 重复）、政治敏感、以及不属于安防行业日报范围的条目
-        （原始池未经过滤，必须先补分类再判定，避免把跑题内容补进来）。
-        """
-        if len(selected) >= self.min_items:
-            return selected
-        chosen = {e.uid for e in selected}
-        added = 0
-        for e in pool:
-            if len(selected) >= self.min_items:
-                break
-            if e.uid in chosen:
-                continue
-            if e.uid not in prepared_uids:
-                self._prepare_event(e)
-                prepared_uids.add(e.uid)
-            # 补录同样必须通过「是否属于安防行业日报」的判定
-            if not self.classifier.is_physical_security(e):
-                continue
-            if self.sensitive_filter.is_sensitive(e):
-                continue
-            selected.append(e)
-            chosen.add(e.uid)
-            added += 1
-        if added:
-            logger.info("保底补录 %d 条，当前共 %d 条（目标 %d 条）", added, len(selected), self.min_items)
-        return selected
-
     def _select_top(self, events: List[SecurityEvent]) -> List[SecurityEvent]:
         """精准精选：行业事件优先，突发事件固定限量，总量控制在 top_n。
 
         行业报道按信源和正文质量排序，突发事件单独限额。
         在完整候选池上应用配额，避免提前截断造成空位无法补齐。
         """
-        industry = [e for e in events if e.sector != "emergency" and not self._is_editorial_noise(e)]
+        industry = [e for e in events if e.sector != "emergency" and not is_editorial_noise(e)]
         emergency = [e for e in events if e.sector == "emergency"]
 
-        # 有正文的候选足够填满日报时，不用「只有标题」的条目（避免摘要空泛）
-        quota = max(0, self.top_n - self.emergency_quota)
-        body_rich = [
-            e for e in industry
-            if len((e.raw or "").strip()) - len(e.original_title) >= 400
-        ]
-        if len(body_rich) >= quota:
-            industry = body_rich
-
-        industry.sort(key=lambda e: (-self._editorial_score(e), -e.severity, e.title))
+        industry.sort(key=self._editorial_key)
         emergency.sort(key=lambda e: (-e.severity, e.title))
 
         # 相似事件去重：同主题最多 2 条（不限制国家）
@@ -445,5 +359,4 @@ class BriefAgent:
                 _commit(e)
                 added += 1
 
-        result.sort(key=lambda e: (e.sector == "emergency", -self._editorial_score(e), -e.severity, e.title))
         return result

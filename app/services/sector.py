@@ -90,8 +90,14 @@ INDUSTRY_SOURCES = (
     # 以下按「原始媒体名」匹配（Google 新闻聚合时会带上）
     "securityweek", "sourcesecurity", "benchmarkmagazine", "asiapacificsecurity",
     "securitysolutions", "securitymiddleeast", "securityindustry", "asisonline",
-    "securitysystemsnews", "securitybusiness",
+    "securitysystemsnews", "securitybusiness", "html:21csp", "html:afzhan",
 )
+
+
+def is_industry_source(event: SecurityEvent) -> bool:
+    """聚合源的媒体名可能带空格，如 Security Info Watch。"""
+    origin = re.sub(r"\s+", "", event.origin.lower())
+    return any(host in event.source.lower() or host in origin for host in INDUSTRY_SOURCES)
 
 
 def _kw_hit(keyword: str, text: str) -> bool:
@@ -119,8 +125,7 @@ class SectorClassifier:
         title = event.original_title.lower()
 
         # 行业垂直媒体来源：直接走行业子类匹配，不判突发事件
-        source_haystack = f"{event.source} {event.origin}".lower()
-        from_industry_source = any(s in source_haystack for s in INDUSTRY_SOURCES)
+        from_industry_source = is_industry_source(event)
 
         # 明确的标题主题优先，避免长正文中高频通用词抢走分组。
         if from_industry_source:

@@ -238,6 +238,29 @@ def test_google_aggregator_is_limited_even_without_global_source_cap():
     assert len(agent._select_top(events)) == 2
 
 
+def test_concrete_project_outranks_general_analysis_even_with_shorter_body():
+    agent = BriefAgent.__new__(BriefAgent)
+    agent.top_n = 1
+    agent.emergency_quota = 0
+    project = SecurityEvent(title="Hospital deploys access control system", source="rss:news.google.com")
+    analysis = SecurityEvent(title="Physical security planning", source="rss:securityjournaluk.com",
+                             raw="General background. " * 50)
+    assert agent._select_top([analysis, project]) == [project]
+
+
+def test_short_reports_can_fill_remaining_slots_after_source_caps():
+    agent = BriefAgent.__new__(BriefAgent)
+    agent.top_n = 2
+    agent.emergency_quota = 0
+    agent.max_per_source = 1
+    events = [
+        SecurityEvent(title=f"Company {i} launches a security camera", source="rss:securitysales.com",
+                      raw="Product specifications. " * 30) for i in range(2)
+    ]
+    project = SecurityEvent(title="机场门禁系统升级", source="html:afzhan")
+    assert agent._select_top(events + [project]) == [events[0], project]
+
+
 def test_pdf_html_uses_a4_pages_while_poster_keeps_long_canvas(tmp_path):
     report = ReportService(tmp_path)
     event = SecurityEvent(title="Access control launch", source="rss:securitysales.com")

@@ -85,6 +85,20 @@ def test_failed_delivery_does_not_mark_event_seen():
     dedup.save.assert_not_called()
 
 
+def test_minimum_does_not_reintroduce_promotions_or_bypass_source_caps():
+    agent, _, _, _ = _agent({})
+    agent.max_per_source = 1
+    agent.collectors[0].collect.return_value.extend([
+        SecurityEvent(title=title, source="rss:source", category="personnel",
+                      published_at=datetime.now(timezone.utc))
+        for title in ("智能门锁新品发布", "智能门锁新品发布限时促销")
+    ])
+    with patch("app.agents.brief_agent.selfcheck.run") as check:
+        events = agent.run_daily()
+    assert len(events) == 1
+    assert check.call_args.args[:2] == (events, 8)
+
+
 def test_generated_title_is_filtered_before_report():
     agent, dedup, report, pusher = _agent(
         {"email": "成功"}, generated_title="苹果公司推出摄像头"

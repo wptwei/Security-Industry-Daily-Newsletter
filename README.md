@@ -2,11 +2,11 @@
 
 每个**工作日清晨**自动从全球公开信源采集安防情报，自动分类、分级、去重，用 LLM 翻译成中文并生成「今日态势研判」，最后以管理层可读的一站式简报推送到指定渠道。
 
-> 当前重点：**物理安防**（部门主线）。系统已聚焦物理安防领域，按行业子类（物理安防/安防硬件/周界防护/AI安防/智能安防/安防峰会/行业动态/机器人无人机）分组，自动打上「地域 / 企业 / 产品 / 事件」四维标签，每条情报均附自包含中文总结。**每日精准精选15条**生成「海报卡片风」PDF 海报，参考你提供的样板。
+> 当前重点：**物理安防**（部门主线）。系统已聚焦物理安防领域，按行业子类（物理安防/安防硬件/周界防护/AI安防/智能安防/安防峰会/行业动态/机器人无人机）分组，自动打上「地域 / 企业 / 产品 / 事件」四维标签，每条情报均附自包含中文总结。默认**每天最多选取 15 条**，生成卡片式 PDF 海报。
 
 ## 特性
 
-- **行业日报聚焦**：只收录安防行业动态（峰会/产品/企业/市场/政策）与人身资产安全类情报。自动排除网络安全（cyber）、合规监管（compliance）、公共卫生（health）、自然灾害（disaster）、暴力事件（terror，袭击/枪击/爆炸/绑架等）、地缘冲突（geopolitical）与骚乱（unrest）。
+- **行业日报聚焦** 优先收录物理安防产品发布、项目部署、企业经营、行业调研、标准与专业展会。排除社会案件录像、消费导购、股票行情、通用网络安全和自然灾害通报。
 - **四维标签**：每条情报自动识别「地域标签 / 企业标签（安防重点企业及产业链）/ 产品标签（视频监控、门禁、报警等）/ 事件标签（政策、技术、市场、并购、展会等）」，在简报与推送中展示。
 - **安防行业信源**：直连 RSS 接入 Security Magazine / SDM / SecurityInfoWatch / SSI / Australian Security Magazine / TMA / Security Journal UK / International Security Journal / SecurityLink India / Revista Segurança Eletrônica 等（覆盖美/英/澳/印/拉美）；IFSEC、Security Today、SourceSecurity、中文门户与展会动态通过 Google 新闻 `site:` 查询和中文关键词查询兜底。
 - **多信源自动容错**：GDELT、ReliefWeb、USGS 地震、CISA 已知被利用漏洞、NVD、通用 RSS、外交部提醒。单个信源失败不影响整体。
@@ -126,9 +126,11 @@ python -m app.main --schedule
 
 ## 物理安防聚焦与四维标签
 
-- **聚焦过滤**：`app/services/classifier.py` 的 `PHYSICAL_SECURITY_CATEGORIES` 只保留 `personnel`；`BriefAgent.run_daily()` 会用 `Classifier.is_physical_security()` 自动过滤掉 cyber / compliance / health / disaster（自然灾害）/ terror（暴力事件）/ geopolitical / unrest 类事件。另外 `VIOLENCE_TERMS_*` 会把袭击、枪击、爆炸、绑架、伤亡等暴力新闻硬性排除（含被误分类为 personnel 的情况）。如需调整聚焦范围，改这些集合即可。
+- **选题依据** [分类器](app/services/classifier.py) 要求原始标题同时体现安防对象和行业动态，例如门禁扩容、视频监控市场调研。明确的专业展会、重点安防企业的并购和财报也可入选。单独提到摄像头、视频、报警或峰会不足以入选。
+- **导语补充** 行业媒体的标题信息不全时，检查正文开头 650 个字符。聚合摘要中的重复标题和媒体名不作为项目依据。普通媒体的正文不能单独证明行业相关性。
+- **调整口径** `FILTER_POSITIVE` 可补充具体产品或技术词，仍需匹配行业动态。`FILTER_NEGATIVE` 可排除不需要的主题。两项均用英文逗号分隔。企业经营、行业动作和展会词表分别见 `_VENDOR` / `_BUSINESS`、`_ACTION` 和 `_EXPO`。
 - **行业子类**：`app/services/sector.py` 把事件归入 9 个行业子类（物理安防/安防硬件/周界防护/AI安防/智能安防/安防峰会/行业动态/安防机器人/无人机/突发事件），简报与海报按子类分组。
-- **精准精选**：`BriefAgent._select_top()` 优先有正文的垂直行业报道，在完整候选池中应用来源和主题限额；Google News 聚合源最多入选 2 条，普通监控画面和促销稿排除。突发事件由 `EMERGENCY_QUOTA` 控制，默认 0（不收录）。
+- **排序和条数** [精选流程](app/agents/brief_agent.py) 优先选有明确行业动作的报道，同档再比较正文完整度、来源和严重度。按原始媒体限额，无法识别媒体的 Google 新闻最多 2 条。默认目标为 8 条，合格内容不足时允许少发并保留自检告警，不从淘汰池补录。
 - **跨天去重**：精确 key（源 ID / 规范化 URL / 规范化标题）+ **标题相似度**（`TITLE_SIMILARITY`，默认 0.78）双重判定，同一事件的不同媒体改写也会被识别；「未配置推送渠道」不再阻止写入去重历史。
 - **会议报道合并**：同一品牌同一场峰会/展会的多篇报道（如 Milestone 峰会同时被 SSI 与 Benchmark 报道）自动合并为一条，保留正文最完整者。
 - **来源显示**：Google 新闻聚合条目会取回原始媒体名（SecurityWeek、Benchmark Magazine 等）展示，不暴露内部采集器标识与链接。
