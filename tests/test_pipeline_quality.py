@@ -87,6 +87,21 @@ def test_similar_titles_are_deduplicated_across_days(tmp_path):
     assert [e.title for e in kept] == [unrelated.title]
 
 
+def test_paraphrased_headlines_are_merged(tmp_path):
+    """同一新闻的不同媒体改写（措辞差异大）也应判为重复，而不是只靠 Jaccard。"""
+    store = DedupStore(tmp_path / "h.json")
+    a = SecurityEvent(
+        title="Genetec report shows that most organisations use only some of the features of their physical security systems",
+        source="rss:google", origin="Business Review", url="https://a.example/1",
+    )
+    b = SecurityEvent(
+        title="Most organisations underuse their physical security systems, finds Genetec",
+        source="rss:google", origin="varindia", url="https://b.example/2",
+    )
+    kept = store.filter([a, b])
+    assert len(kept) == 1
+
+
 def test_same_conference_reports_are_merged():
     """同一场会议的多篇报道（标题不同）应合并为一条，保留正文更完整的。"""
     agent = BriefAgent.__new__(BriefAgent)

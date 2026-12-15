@@ -32,10 +32,25 @@ def _today() -> date:
     return datetime.now(BEIJING_TZ).date()
 
 
+# 英文虚词与报道动词：去掉后只保留「谁、什么事」这类实词
+_STOP_WORDS = {
+    "the", "a", "an", "of", "for", "and", "to", "in", "on", "with", "at", "by",
+    "from", "as", "is", "are", "was", "were", "be", "been", "that", "this",
+    "these", "those", "their", "its", "it", "they", "we", "you", "he", "she",
+    "has", "have", "had", "will", "would", "can", "could", "about", "after",
+    "over", "into", "more", "than", "not", "but", "or", "if", "new",
+    "report", "reports", "shows", "show", "finds", "find", "says", "say",
+    "according", "launches", "launch", "announces", "announce", "reveals",
+    "reveal", "highlights",
+}
+
+
 def _title_tokens(title: str) -> Set[str]:
-    """标题切词：英文按单词、中文按二元组，用于相似度比较。"""
+    """标题切词：英文按单词（去虚词）、中文按二元组，用于相似度比较。"""
     text = unicodedata.normalize("NFKC", title or "").casefold()
-    tokens: Set[str] = set(re.findall(r"[a-z0-9]{2,}", text))
+    tokens: Set[str] = {
+        w for w in re.findall(r"[a-z0-9]{2,}", text) if w not in _STOP_WORDS
+    }
     for run in re.findall(r"[㐀-鿿]+", text):
         if len(run) == 1:
             tokens.add(run)
@@ -51,6 +66,26 @@ def _similarity(a: Set[str], b: Set[str]) -> float:
     if not overlap:
         return 0.0
     return overlap / len(a | b)
+
+
+def _is_duplicate_title(a: Set[str], b: Set[str], threshold: float) -> bool:
+    """判断两个标题是否在说同一件事。
+
+    两个条件满足其一即可：
+    1. Jaccard 相似度 >= threshold（措辞接近）；
+    2. 一方是另一方的「近子集」：交集 / 较短一方 >= 0.8 且交集 >= 5
+       （同一事件的不同媒体改写，如 "most organisations use only some of the
+       features of their physical security systems" 与 "most organisations
+       underuse their physical security systems"）。
+    """
+    if len(a) < _MIN_TOKENS or len(b) < _MIN_TOKENS:
+        return False
+    overlap = len(a & b)
+    if not overlap:
+        return False
+    if overlap / len(a | b) >= threshold:
+        return True
+    return overlap >= 5 and overlap / min(len(a), len(b)) >= 0.8
 
 
 class DedupStore:
@@ -147,7 +182,7 @@ class DedupStore:
             other = set(rec["tokens"])
             if len(other) < _MIN_TOKENS:
                 continue
-            if _similarity(tokens, other) >= self.similarity:
+            if _is_duplicate_title(tokens, other, self.similarity):
                 return True
         return False
 
@@ -176,8 +211,7 @@ class DedupStore:
                 match = next(
                     (
                         i for i, other in enumerate(batch_tokens)
-                        if min(len(tokens), len(other)) >= _MIN_TOKENS
-                        and _similarity(tokens, other) >= self.similarity
+                        if _is_duplicate_title(tokens, other, self.similarity)
                     ),
                     None,
                 )
