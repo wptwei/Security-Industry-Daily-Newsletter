@@ -73,7 +73,7 @@ def _is_duplicate_title(a: Set[str], b: Set[str], threshold: float) -> bool:
 
     两个条件满足其一即可：
     1. Jaccard 相似度 >= threshold（措辞接近）；
-    2. 一方是另一方的「近子集」：交集 / 较短一方 >= 0.8 且交集 >= 5
+    2. 一方是另一方的「近子集」：交集 / 较短一方 >= 0.65 且交集 >= 5
        （同一事件的不同媒体改写，如 "most organisations use only some of the
        features of their physical security systems" 与 "most organisations
        underuse their physical security systems"）。
@@ -85,7 +85,7 @@ def _is_duplicate_title(a: Set[str], b: Set[str], threshold: float) -> bool:
         return False
     if overlap / len(a | b) >= threshold:
         return True
-    return overlap >= 5 and overlap / min(len(a), len(b)) >= 0.8
+    return overlap >= 5 and overlap / min(len(a), len(b)) >= 0.65
 
 
 class DedupStore:

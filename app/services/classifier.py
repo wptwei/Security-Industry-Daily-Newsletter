@@ -149,7 +149,7 @@ _VENDOR = _terms(
     "熵基科技", "捷顺科技", "海康威視", "大華股份",
 )
 _BUSINESS = _terms(
-    "acquire", "acquired", "acquisition", "merger", "funding", "investment", "refinancing",
+    "acquire", "acquired", "acquisition", "merger", "funding", "investment",
     "revenue", "earnings", "partnership", "distribution agreement", "joint venture",
     "收购", "并购", "融资", "分拆", "财报", "业绩", "营收", "合资", "战略合作", "營收", "併購",
 )
@@ -197,6 +197,8 @@ _OFFTOPIC = _terms(
     "caught on security camera", "captured by security camera", "seen on cctv", "camera caught",
     "footage shows", "surveillance video shows", "camera captures", "camera catches",
     "police report", "police seek", "police ask", "stolen", "security camera deal",
+    # 纯信贷/再融资类公司财务新闻，不属于安防行业动态
+    "refinancing", "credit facility", "credit line", "信贷", "再融资", "再融資", "发债", "債券融資",
 )
 _NEGATIVE = (
     "cyber security", "cybersecurity", "vulnerability", "exploit", "malware",

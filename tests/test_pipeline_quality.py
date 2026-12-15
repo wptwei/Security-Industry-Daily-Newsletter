@@ -102,6 +102,14 @@ def test_paraphrased_headlines_are_merged(tmp_path):
     assert len(kept) == 1
 
 
+def test_chinese_paraphrased_headlines_are_merged(tmp_path):
+    """中文同一事件的不同标题写法（如海康分拆机器人）也应合并。"""
+    store = DedupStore(tmp_path / "h.json")
+    a = SecurityEvent(title="海康威视终止分拆机器人子公司上市", source="rss:a", url="https://a.example/1")
+    b = SecurityEvent(title="海康威视终止分拆海康机器人创业板上市", source="rss:b", url="https://b.example/2")
+    assert len(store.filter([a, b])) == 1
+
+
 def test_same_conference_reports_are_merged():
     """同一场会议的多篇报道（标题不同）应合并为一条，保留正文更完整的。"""
     agent = BriefAgent.__new__(BriefAgent)
